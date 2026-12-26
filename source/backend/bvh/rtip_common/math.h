@@ -146,10 +146,12 @@ static uint32_t ScanForward(uint32_t value)
     unsigned long outV;
     char          result = _BitScanForward(&outV, value);
     return result ? outV : 32;
+#elif defined(__GNUC__) || defined(__clang__)
+    return value ? static_cast<uint32_t>(__builtin_ctz(value)) : 32u;
 #else
     for (uint32_t i{0}; i < 32; ++i)
     {
-        if (value & (1 << i))
+        if (value & (1u << i))
         {
             return i;
         }
@@ -163,6 +165,21 @@ static uint32_t ScanForward(uint32_t value)
 }
 
 //=====================================================================================================================
+// Return the index (0..31) of the most significant set bit of a non-zero 32-bit integer.
+static inline int FindMsbNonZero(uint32_t value)
+{
+#if defined(_MSC_VER)
+    unsigned long outV = 0;
+    _BitScanReverse(&outV, value);
+    return static_cast<int>(outV);
+#elif defined(__GNUC__) || defined(__clang__)
+    return 31 - __builtin_clz(value);
+#else
+    return glm::findMSB(value);
+#endif
+}
+
+//=====================================================================================================================
 // Search the mask data from most significant bit (MSB) / Highest Order bit
 // to least significant bit (LSB) for a set bit (1)
 //  firstbithigh  <--> _BitScanReverse   MSB -> LSB  (HighBit -> LowBit)
@@ -170,9 +187,16 @@ static uint32_t ScanReverse(uint32_t value)
 {
     // This function is different than "clz"
     // if the input value is 0, this function needs to return 32 instaed.
+#if defined(__GNUC__) || defined(__clang__)
+    return value ? static_cast<uint32_t>(__builtin_clz(value)) : 32u;
+#elif defined(_MSC_VER)
+    unsigned long outV = 0;
+    return _BitScanReverse(&outV, value) ? (31u - outV) : 32u;
+#else
     uint32_t ret = (value > 0) ? (31u - glm::findMSB(value)) : 32u;
 
     return ret;
+#endif
 }
 
 //=====================================================================================================================
@@ -337,17 +361,23 @@ static glm::uvec3 ComputeQuantizedMin(glm::vec3 minValue, glm::vec3 origin, glm:
 // Decode a quantized integer into float
 static float Dequantize(float origin, uint32_t exponent, uint32_t plane, uint32_t numBits)
 {
+    if (numBits <= 23u && plane <= (1u << numBits) && exponent > numBits && exponent <= 254u)
+    {
+        const float scale = asfloat((exponent - numBits) << 23);
+        return static_cast<float>(plane) * scale + origin;
+    }
+
     uint32_t result = 0;
 
     if (plane)
     {
-        int signedPos      = glm::findMSB(plane) - numBits;  // 31 - numBits - count_leading_zeros(plane)
-        int signedExponent = signedPos + exponent;
+        int signedPos      = FindMsbNonZero(plane) - static_cast<int>(numBits);  // 31 - numBits - count_leading_zeros(plane)
+        int signedExponent = signedPos + static_cast<int>(exponent);
 
         if (signedExponent > 0)
         {
-            result = (plane << (23 - numBits - signedPos)) & bits(23);  // set mantissa
-            result |= (signedExponent << 23) & bits(31);                // set exponent
+            result = (plane << (23 - static_cast<int>(numBits) - signedPos)) & bits(23);  // set mantissa
+            result |= (static_cast<uint32_t>(signedExponent) << 23) & bits(31);           // set exponent
         }
     }
 
